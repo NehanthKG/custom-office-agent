@@ -1,0 +1,11 @@
+[project]
+name = "word-agent"
+version = "0.1.0"
+requires-python = ">=3.9"
+dependencies = [
+    "fastapi[standard]>=0.128.8",
+    "httpx>=0.27.0",
+]
+
+[project.optional-dependencies]
+vertex = ["google-auth[requests]>=2.40"]

@@ -1,0 +1,33 @@
+# Local configuration and credentials. Commit only the template.
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+
+# Dependencies and build output
+node_modules/
+.venv/
+venv/
+dist/
+build/
+coverage/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+
+# Logs and workstation files
+*.log
+.DS_Store
+.idea/
+
+# Local course documents and generated benchmark results
+CSIT6910_Implementation_Report.md
+.pptx_work/
+benchmarks/*-results.json
