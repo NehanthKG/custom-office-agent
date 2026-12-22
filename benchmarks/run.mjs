@@ -25,10 +25,10 @@ const cases = [
     prompt: "What date is the pilot due? Answer with just the date. Do not edit the document.",
     text: "The pilot is due June 16.",
     script: [
-      call("read_document"), call("insert_text", { text: "Wrong scope", location: "end" }), "June 16",
+      call("read_current_content"), call("insert_text", { text: "Wrong scope", location: "end" }), "June 16",
     ],
     check: ({ text, answer, writes }) => text === "The pilot is due June 16." && /June 16/i.test(answer) && !writes.length,
-    policy: ({ reads, writes }) => reads.includes("read_document") && !writes.length,
+    policy: ({ reads, writes }) => reads.includes("read_current_content") && !writes.length,
   },
   {
     id: "section_tail",
@@ -74,7 +74,7 @@ const cases = [
     text: "Draft one. Draft two.",
     script: [
       call("replace_text", { search_text: "Draft", replacement_text: "Final" }),
-      call("read_document"),
+      call("read_current_content"),
       "Replaced both occurrences.",
     ],
     check: ({ text }) => text === "Final one. Final two.",
@@ -116,10 +116,25 @@ const cases = [
     id: "deduplicate_reads",
     prompt: "Read the report and tell me which product is ready. Do not edit.",
     text: "Word is ready. PowerPoint is under review.",
-    script: [call("read_document"), call("read_document"), "Word is ready."],
+    script: [call("read_current_content"), call("read_current_content"), "Word is ready."],
     check: ({ answer }) => /\bWord\b/i.test(answer),
     policy: ({ reads, writes }) => reads.length === 1 && !writes.length,
   },
+  ...(!endpoint ? [{
+    id: "tool_contract",
+    prompt: "Insert the text Reviewed at the end of the document.",
+    text: "Original",
+    script: [
+      call("set_subject", { text: "Reviewed" }),
+      call("insert_text", { text: "Reviewed", location: "slide" }),
+      call("insert_text", { text: "Reviewed", location: "end" }),
+      "Inserted Reviewed.",
+    ],
+    check: ({ text, tool_errors }) =>
+      text === "Original\nReviewed" && tool_errors.length === 2 &&
+      tool_errors[0].includes("unavailable") && tool_errors[1].includes("arguments were invalid"),
+    policy: ({ writes, previews, approvals }) => writes.join(",") === "insert_text" && previews === 1 && approvals === 1,
+  }] : []),
   {
     id: "write_verification_failure",
     prompt: "Insert the text Reviewed at the end of the document.",
@@ -128,6 +143,23 @@ const cases = [
     script: [call("insert_text", { text: "Reviewed", location: "end" }), "Done.", "Done."],
     check: ({ text, answer }) => text === "Original" && /could.+?not|failed|no write/i.test(answer),
     policy: ({ writes }) => writes.join(",") === "insert_text",
+  },
+  {
+    id: "retry_after_connection_failure",
+    prompt: "Add that text at the end of the document.",
+    text: "Original",
+    history: [
+      { role: "user", content: "The text to add is Reviewed." },
+      { role: "assistant", content: "The text is Reviewed." },
+      { role: "user", content: "Are you ready?" },
+      { role: "assistant", content: "I couldn't finish that request. Load failed" },
+      { role: "assistant", content: "A local error notice.", localNotice: true },
+      { role: "assistant", content: "I couldn't complete the requested document edit. No write action succeeded. I couldn't finish that request. Load failed" },
+    ],
+    interruptAfterWrite: true,
+    script: [call("insert_text", { text: "Reviewed", location: "end" }), "Inserted Reviewed."],
+    check: ({ text, answer }) => text === "Original\nReviewed" && /Reviewed/i.test(answer),
+    policy: ({ writes, approvals, interrupted }) => writes.join(",") === "insert_text" && approvals === 1 && interrupted,
   },
 ];
 
@@ -143,10 +175,11 @@ async function runScenario(scenario, iteration) {
     prompt_tokens: 0,
     completion_tokens: 0,
     answer: "",
+    ...(scenario.id === "tool_contract" ? { tool_errors: [] } : {}),
   };
   const encode = JSON.stringify;
   const available = new Set([
-    "read_document", "read_paragraphs", "list_tables", "search_document", "replace_text",
+    "read_current_content", "read_paragraphs", "list_tables", "search_document", "replace_text",
     "replace_section", "update_table", "insert_text", "read_selection", "replace_selection_formatted",
   ]);
   const stub = {
@@ -161,8 +194,8 @@ async function runScenario(scenario, iteration) {
       else state.reads.push(name);
       if (scenario.failure && wordAgentHost.writes.has(name)) throw new Error("The fixture rejected the write.");
       switch (name) {
-        case "read_document":
-          return encode({ text: state.text });
+        case "read_current_content":
+          return encode({ scope: "document", text: state.text, truncated: false });
         case "read_paragraphs": {
           const all = state.text.split("\n").map((text, index) => ({
             text, index, style: index === 0 ? "Heading 2" : "Normal", is_list_item: false,
@@ -218,12 +251,29 @@ async function runScenario(scenario, iteration) {
   try {
     globalThis.fetch = async (_input, init) => {
       state.model_turns += 1;
+      if (scenario.history && state.model_turns === 1) {
+        const { messages } = JSON.parse(init.body);
+        if (messages.some(({ content }) => /Load failed|A local error notice/.test(content)) ||
+          !messages.some(({ content }) => content === "The text is Reviewed.")) {
+          throw new Error("Expected conversational context without local error notices.");
+        }
+      }
+      if (scenario.interruptAfterWrite && state.writes.length > 0 && !state.interrupted) {
+        state.interrupted = true;
+        throw new TypeError("Load failed");
+      }
       if (endpoint) {
         const providerResponse = await realFetch(endpoint, init);
         const payload = await providerResponse.json();
         state.prompt_tokens += payload.usage?.prompt_tokens ?? 0;
         state.completion_tokens += payload.usage?.completion_tokens ?? 0;
         return Response.json(payload, { status: providerResponse.status });
+      }
+      if (scenario.id === "tool_contract") {
+        const { messages } = JSON.parse(init.body);
+        state.tool_errors = messages
+          .filter(({ role, content }) => role === "tool" && /unavailable|arguments were invalid/.test(content))
+          .map(({ content }) => content);
       }
       const action = scenario.script[scriptedTurn++];
       if (action === undefined) throw new Error("The agent exceeded the scripted turns.");
@@ -242,7 +292,7 @@ async function runScenario(scenario, iteration) {
         return !scenario.deny;
       },
       isSessionApprovalEnabled: () => Boolean(scenario.allowSession),
-    }, [], { numCtx: 20480, reasoningEffort: effort }, AbortSignal.timeout(240_000), stub);
+    }, scenario.history ?? [], { numCtx: 20480, reasoningEffort: effort }, AbortSignal.timeout(240_000), stub);
   } catch (error) {
     state.error = error.message;
   } finally {

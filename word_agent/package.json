@@ -23,6 +23,7 @@
     "start": "office-addin-debugging start manifest.xml",
     "stop": "office-addin-debugging stop manifest.xml",
     "validate": "office-addin-manifest validate manifest.xml",
+    "validate:outlook": "office-addin-manifest validate manifest-outlook.xml",
     "watch": "webpack --mode development --watch"
   },
   "dependencies": {

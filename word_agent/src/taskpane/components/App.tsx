@@ -339,7 +339,8 @@ const useStyles = makeStyles({
   },
 });
 
-function describeAction(action: PendingOfficeAction): string {
+function describeAction(action: PendingOfficeAction, hostName = "Word"): string {
+  if (hostName !== "Word") return action.preview;
   const args = action.arguments;
   if (action.name === "replace_selection") {
     return `${action.preview}\n\nReplace with:\n${
@@ -366,11 +367,25 @@ function describeAction(action: PendingOfficeAction): string {
 }
 
 const App: React.FC<AppProps> = ({ title, host }) => {
-  const storageKey = host ? "powerpoint-agent-chat-v1" : CHAT_STORAGE_KEY;
+  const storageKey = host?.name === "Outlook" ? undefined
+    : host?.name === "PowerPoint" ? "powerpoint-agent-chat-v1" : CHAT_STORAGE_KEY;
+  const emptyState = host?.name === "Outlook"
+    ? {
+        title: "Work with this email",
+        description: host.writes.size
+          ? "Ask about the draft or propose a change to its subject or body."
+          : "Ask for a summary or details from the open message.",
+      }
+    : host?.name === "PowerPoint"
+      ? { title: "Work with the selected slide", description: "Ask for a summary of the current slide or a rewrite of a text box." }
+      : {
+          title: "Work with your Word document",
+          description: "Ask a question or describe a change. The agent can inspect the open document and insert native Word tables at your cursor.",
+        };
   const agentLabel = host ? host.name + " agent" : "Word agent";
   const styles = useStyles();
   const [draft, setDraft] = useState("");
-  const [conversation, setConversation] = useState<AgentConversationMessage[]>(() => readStoredConversation(storageKey));
+  const [conversation, setConversation] = useState<AgentConversationMessage[]>(() => storageKey ? readStoredConversation(storageKey) : []);
   const [error, setError] = useState("");
   const [status, setStatus] = useState("");
   const [isRunning, setIsRunning] = useState(false);
@@ -419,6 +434,7 @@ const App: React.FC<AppProps> = ({ title, host }) => {
   }, [isRunning]);
 
   useEffect(() => {
+    if (!storageKey) return;
     try {
       window.sessionStorage.setItem(storageKey, JSON.stringify(conversation));
     } catch {
@@ -480,14 +496,14 @@ const App: React.FC<AppProps> = ({ title, host }) => {
     } catch (caughtError) {
       if (controller.signal.aborted) {
         setError("");
-        setConversation((current) => [...current, { role: "assistant", content: "Generation stopped." }]);
+        setConversation((current) => [...current, { role: "assistant", content: "Generation stopped.", localNotice: true }]);
         return;
       }
       const message = caughtError instanceof Error ? caughtError.message : String(caughtError);
       setError(message);
       setConversation((current) => [
         ...current,
-        { role: "assistant", content: `I couldn't finish that request. ${message}` },
+        { role: "assistant", content: `I couldn't finish that request. ${message}`, localNotice: true },
       ]);
     } finally {
       if (abortController.current === controller) abortController.current = null;
@@ -530,7 +546,7 @@ const App: React.FC<AppProps> = ({ title, host }) => {
 
       {allowAllEdits && (
         <div className={styles.sessionBanner} role="status">
-          <span>Automatic document edits are allowed for this pane session.</span>
+          <span>Automatic edits are allowed for this pane session.</span>
           <Button appearance="subtle" size="small" onClick={disableSessionApproval}>
             Turn off
           </Button>
@@ -541,11 +557,8 @@ const App: React.FC<AppProps> = ({ title, host }) => {
         {conversation.length === 0 ? (
           <div className={styles.emptyState}>
             <span className={styles.brandMark} aria-hidden="true">✦</span>
-            <h2 className={styles.emptyTitle}>{host ? "Work with the selected slide" : "Work with your Word document"}</h2>
-            <Text>{host
-              ? "Ask for a summary of the current slide or a rewrite of a text box."
-              : "Ask a question or describe a change. The agent can inspect the open document, format replies, and insert native Word tables at your cursor."}</Text>
-            <Text>For broad requests like “cleanup,” it will first clarify what you want changed.</Text>
+            <h2 className={styles.emptyTitle}>{emptyState.title}</h2>
+            <Text>{emptyState.description}</Text>
           </div>
         ) : (
           conversation.map((message, index) => (
@@ -644,9 +657,15 @@ const App: React.FC<AppProps> = ({ title, host }) => {
             value={draft}
             onChange={(_event, data) => setDraft(data.value)}
             onKeyDown={(event) => {
-              if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              if (event.metaKey || event.ctrlKey) {
                 event.preventDefault();
-                void handleSend();
+                const textarea = event.currentTarget;
+                textarea.setRangeText("\n", textarea.selectionStart, textarea.selectionEnd, "end");
+                setDraft(textarea.value);
+              } else if (!event.shiftKey && !event.altKey) {
+                event.preventDefault();
+                if (!event.repeat) void handleSend();
               }
             }}
             resize="none"
@@ -676,41 +695,41 @@ const App: React.FC<AppProps> = ({ title, host }) => {
           )}
         </div>
         <span className={styles.composerHint}>
-          Higher context uses more Ollama memory · High effort enables slower extended thinking · Ctrl+Enter to send
+          Higher context uses more Ollama memory · High effort enables slower extended thinking · Enter to send · ⌘+Enter or Ctrl+Enter for a new line
         </span>
       </footer>
 
-      <Dialog
-        open={pendingAction !== null}
-        onOpenChange={(_event, data) => {
-          if (!data.open) resolveApproval(false);
-        }}
-      >
-        <DialogSurface>
-          <DialogBody>
-            <DialogTitle>Approve document edit?</DialogTitle>
-            <DialogContent>
-              <Text>
-                Review the exact operation before approving. “Allow all this session” automatically approves future edits until you turn it off or close this pane.
-              </Text>
-              <pre className={styles.approvalPreview}>
-                {pendingAction ? describeAction(pendingAction) : ""}
-              </pre>
-            </DialogContent>
-            <DialogActions>
-              <Button appearance="secondary" onClick={() => resolveApproval(false)}>
-                Decline
-              </Button>
-              <Button appearance="secondary" onClick={enableSessionApproval}>
-                Allow all this session
-              </Button>
-              <Button appearance="primary" onClick={() => resolveApproval(true)}>
-                Approve this edit
-              </Button>
-            </DialogActions>
-          </DialogBody>
-        </DialogSurface>
-      </Dialog>
+      {pendingAction && (
+        <Dialog
+          open
+          onOpenChange={(_event, data) => {
+            if (!data.open) resolveApproval(false);
+          }}
+        >
+          <DialogSurface>
+            <DialogBody>
+              <DialogTitle>Approve this edit?</DialogTitle>
+              <DialogContent>
+                <Text>
+                  “Allow all this session” automatically approves future edits until you turn it off or close this pane.
+                </Text>
+                <pre className={styles.approvalPreview}>{describeAction(pendingAction, host?.name)}</pre>
+              </DialogContent>
+              <DialogActions>
+                <Button appearance="secondary" onClick={() => resolveApproval(false)}>
+                  Decline
+                </Button>
+                <Button appearance="secondary" onClick={enableSessionApproval}>
+                  Allow all this session
+                </Button>
+                <Button appearance="primary" onClick={() => resolveApproval(true)}>
+                  Approve this edit
+                </Button>
+              </DialogActions>
+            </DialogBody>
+          </DialogSurface>
+        </Dialog>
+      )}
     </div>
   );
 };

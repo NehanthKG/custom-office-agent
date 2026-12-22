@@ -31,6 +31,7 @@ module.exports = async (env, options) => {
     },
     resolve: {
       extensions: [".ts", ".tsx", ".html", ".js"],
+      extensionAlias: { ".js": [".js", ".ts", ".tsx"] },
     },
     module: {
       rules: [
