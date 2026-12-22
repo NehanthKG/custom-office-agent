@@ -270,13 +270,16 @@ For a desktop comparison with Spark SIA, follow the [Word test plan](benchmarks/
 It links to a sample document, the prompts and a blank results workbook.
 
 The [compact KPI workbook](benchmarks/word-live-results-kpis-compact.xlsx)
-lists the Word, PowerPoint and Outlook desktop test cases on the **Test Cases**
-tab, including the setup, prompt, pass condition and the outcome for each
-add-in. **SIA Word Follow-up** records the newer SIA results. **Runs** and
-**Pilot Runs** retain the original evidence and KPI fields. **Executed Checks**
-records simulated tests and adapter checks separately. Outlook has no recorded
-desktop results. An inconclusive outcome means a required condition could not
-be exercised, as in the SIA approval-decline case.
+keeps Word, PowerPoint and Outlook cases and results on one **Runs** tab.
+Filter **addin** for Custom Office Agent or Spark SIA, **Office application
+used** for the host, and **Evaluation group** for Desktop. **Setup**,
+**Exact prompt** and **Pass condition** define the case. **Observed outcome**
+describes each record, and **Case outcome by add-in** reports whether at least
+one execution was verified. **Evidence source** distinguishes the earlier SIA
+Word pilot from the SIA follow-up. The same sheet records simulated and adapter
+checks under their own evaluation groups. Outlook has no recorded desktop
+results, and the SIA Word approval-decline case remains inconclusive.
+
 Use the same starting file, selection
 and prompt in each add-in. Start a new chat for every attempt, save a separate
 copy and inspect the result alongside the reply. For example, create an empty
